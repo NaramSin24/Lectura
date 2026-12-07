@@ -210,6 +210,11 @@ nav button.on{color:var(--ac)}
       <button class="dan" id="resetAll" style="margin-top:6px">Borrar todo</button>
     </div>
     <div class="card">
+      <h2>Búsqueda de libros</h2>
+      <p class="mut small">Opcional: tu clave gratuita de Google Books. Sin ella, Google suele estar saturado y la app tira de Open Library, que tiene menos ediciones españolas. La clave se guarda solo en este móvil.</p>
+      <div class="row"><input id="gkeyInp" placeholder="Clave de Google Books" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="pri fit" id="gkeySave">Guardar</button></div>
+    </div>
+    <div class="card">
       <h2>Versión</h2>
       <p class="mut small">Versión <b id="verTxt"></b>. Si te parece que no se ha actualizado, pulsa el botón (no borra tus libros).</p>
       <button id="forzarAct">Buscar actualización</button>
@@ -457,7 +462,9 @@ const https=u=>u?String(u).replace(/^http:/,'https:'):'';
 async function buscarGoogle(q,soloEs){
   const isbn=q.replace(/[^0-9Xx]/g,''),esIsbn=/^(97[89])?\d{9}[\dXx]$/.test(isbn),qq=esIsbn?'isbn:'+isbn:q;
   // Ediciones en español (salvo búsqueda por ISBN, que ya es una edición concreta)
-  const r=await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=30&printType=books&orderBy=relevance'+(soloEs&&!esIsbn?'&langRestrict=es':'')+'&q='+encodeURIComponent(qq));if(!r.ok)throw 0;
+  const key=(S.cfg.gkey||'').trim();
+  const r=await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=30&printType=books&orderBy=relevance'+(soloEs&&!esIsbn?'&langRestrict=es':'')+(key?'&key='+encodeURIComponent(key):'')+'&q='+encodeURIComponent(qq));
+  if(!r.ok){googleFallo=r.status;throw 0}
   const j=await r.json();
   return (j.items||[]).filter(it=>esIsbn||!soloEs||(it.volumeInfo||{}).language==='es').map(it=>{const v=it.volumeInfo||{},ids=v.industryIdentifiers||[];const i13=ids.find(x=>x.type==='ISBN_13')||ids.find(x=>x.type==='ISBN_10')||{};
     const img=v.imageLinks||{};return{lang:v.language||'',titulo:(v.title||'')+(v.subtitle&&v.subtitle.length<40?': '+v.subtitle:''),autor:(v.authors||[]).join(', '),editorial:v.publisher||'',anio:(v.publishedDate||'').slice(0,4),
@@ -469,24 +476,27 @@ async function buscarOL(q){
   const campos='title,author_name,first_publish_year,number_of_pages_median,isbn,cover_i,publisher,language,editions,editions.title,editions.language,editions.isbn,editions.cover_i,editions.publisher,editions.publish_date,editions.number_of_pages';
   const r=await fetch('https://openlibrary.org/search.json?limit=20&lang=es&fields='+campos+'&'+par+(par.startsWith('q=')?encodeURIComponent(' language:spa'):''));if(!r.ok)throw 0;
   const j=await r.json();
-  return (j.docs||[]).map(d=>{const e=(d.editions&&d.editions.docs&&d.editions.docs[0])||{},es=(e.language||[]).includes('spa');
-    const isb=(es?e.isbn:d.isbn)||[];const cov=(es&&e.cover_i)||d.cover_i;
-    return{lang:es?'es':'',titulo:(es&&e.title)||d.title||'',autor:(d.author_name||[]).join(', '),editorial:((es&&e.publisher)||d.publisher||[])[0]||'',
-      anio:String((es&&e.publish_date&&e.publish_date[0])||d.first_publish_year||'').replace(/.*(\d{4}).*/,'$1'),paginas:(es&&e.number_of_pages)||d.number_of_pages_median||'',
-      isbn:isb.find(x=>x.length===13)||isb[0]||'',genero:'',portada:cov?'https://covers.openlibrary.org/b/id/'+cov+'-M.jpg':''}})
-    .filter(x=>x.lang==='es'||par.startsWith('isbn'));
+  // Open Library elige para cada obra la edición que mejor encaja con lang=es; si la tiene, usamos sus datos
+  return (j.docs||[]).map(d=>{const e=(d.editions&&d.editions.docs&&d.editions.docs[0])||{},usaE=!!e.title&&!((e.language||[]).length&&!(e.language||[]).includes('spa'));
+    const isb=(usaE&&e.isbn)||d.isbn||[];const cov=(usaE&&e.cover_i)||d.cover_i;
+    return{lang:(e.language||[]).includes('spa')?'es':'',titulo:(usaE&&e.title)||d.title||'',autor:(d.author_name||[]).join(', '),editorial:((usaE&&e.publisher)||d.publisher||[])[0]||'',
+      anio:String((usaE&&e.publish_date&&e.publish_date[0])||d.first_publish_year||'').replace(/.*(\d{4}).*/,'$1'),paginas:(usaE&&e.number_of_pages)||d.number_of_pages_median||'',
+      isbn:isb.find(x=>x.length===13)||isb[0]||'',genero:'',portada:cov?'https://covers.openlibrary.org/b/id/'+cov+'-M.jpg':''}});
 }
-let RES=[];
+let RES=[],googleFallo=0;
 async function buscar(q){
   q=q.trim();if(!q)return;$('bRes').innerHTML='<div class="empty">Buscando…</div>';
-  let res=[],aviso='';try{res=await buscarGoogle(q,true)}catch(e){}       // 1) ediciones en español
-  if(!res.length){try{res=await buscarOL(q)}catch(e){}}          // 2) Open Library, en español
-  if(!res.length){try{res=await buscarGoogle(q,false)}catch(e){};if(res.length)aviso='No he encontrado ediciones en español; te enseño las que hay en otros idiomas.'} // 3) último recurso
+  googleFallo=0;let res=[],aviso='',olFallo=false;try{res=await buscarGoogle(q,true)}catch(e){}       // 1) ediciones en español
+  if(!res.length){try{res=await buscarOL(q)}catch(e){olFallo=true}}          // 2) Open Library, en español
+  if(!res.length&&!googleFallo){try{res=await buscarGoogle(q,false)}catch(e){};if(res.length)aviso='No he encontrado ediciones en español; te enseño las que hay en otros idiomas.'} // 3) último recurso
+  const sinClave=googleFallo&&!(S.cfg.gkey||'').trim();
+  if(googleFallo&&res.length)aviso=(aviso?aviso+' ':'')+'Google Libros no ha respondido'+(sinClave?' (está saturado sin clave propia)':'')+'; resultados de Open Library.';
   // Quita duplicados (misma obra y editorial) y deja primero las que traen portada
   const vistos=new Set();res=res.filter(r=>{const k=norm(r.titulo+'|'+r.autor+'|'+r.editorial);if(vistos.has(k))return false;vistos.add(k);return true})
     .sort((a,b)=>(b.lang==='es')-(a.lang==='es')||(!!b.portada)-(!!a.portada));
   RES=res;
-  if(!res.length){$('bRes').innerHTML=`<div class="empty">${navigator.onLine?'No he encontrado nada con esa búsqueda.':'Sin conexión: no se puede buscar ahora.'}<br><br><button class="pri" id="bManual2">Añadirlo a mano</button></div>`;return}
+  if(!res.length){const why=!navigator.onLine?'Sin conexión: no se puede buscar ahora.':googleFallo&&olFallo?'Los catálogos de libros no responden ahora mismo. Prueba en un rato.':'No he encontrado nada con esa búsqueda.';
+    $('bRes').innerHTML=`<div class="empty">${why}${sinClave?'<br><br><span class="small">Google Libros está saturado cuando se usa sin clave. Con una clave gratuita propia (Ajustes) la búsqueda funciona mucho mejor.</span>':''}<br><br><button class="pri" id="bManual2">Añadirlo a mano</button></div>`;return}
   $('bRes').innerHTML=(aviso?`<div class="mut small" style="margin-bottom:6px">${aviso}</div>`:'')+res.map((r,i)=>`<div class="res" data-i="${i}"><div class="cov" style="background-color:${colorDe(r.titulo)};${r.portada?`background-image:url('${esc(r.portada)}')`:''}">${r.portada?'':esc(r.titulo.slice(0,30))}</div>
     <div style="flex:1;min-width:0"><div style="font:700 15px/1.2 var(--serif)">${esc(r.titulo)}</div><div class="mut small">${esc(r.autor)}</div><div class="mut small">${esc([r.editorial,r.anio,r.paginas&&r.paginas+' págs.'].filter(Boolean).join(' · '))}</div></div></div>`).join('')
     +'<div class="empty"><button id="bManual2">¿No está? Añadirlo a mano</button></div>';
@@ -717,7 +727,7 @@ $('propuestas').onclick=e=>{const it=e.target.closest('[data-p]');if(!it)return;
   if(e.target.classList.contains('pAdd')){const l=nuevoLibro({titulo:p.tit,autor:p.aut,club:true},'quiero');renderAll();toast('Añadido a Quiero leer');abrirLibro(l.id)}};
 
 /* ---------- Ajustes y copia de seguridad ---------- */
-function renderAju(){$('verTxt').textContent=APP_VER;const y=hoyISO().slice(0,4);$('retoAno').textContent=y;$('retoInp').value=S.cfg.reto[y]||'';
+function renderAju(){$('verTxt').textContent=APP_VER;if(document.activeElement!==$('gkeyInp'))$('gkeyInp').value=S.cfg.gkey||'';const y=hoyISO().slice(0,4);$('retoAno').textContent=y;$('retoInp').value=S.cfg.reto[y]||'';
   (async()=>{try{let t=libros().length+' libros · '+imgIds().size+' imágenes guardadas.';if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate();t+=' Espacio usado: '+(e.usage>1048576?(e.usage/1048576).toFixed(1)+' MB':Math.round((e.usage||0)/1024)+' KB')+'.'}$('espacio').textContent=t}catch(e){}})()}
 $('retoSave').onclick=()=>{const v=parseInt($('retoInp').value);const y=hoyISO().slice(0,4);if(isNaN(v)||v<0){toast('Pon un número',1);return}S.cfg.reto[y]=v;save();renderAll();toast('Reto de '+y+': '+v+' libros')};
 async function compartir(blob,nombre,tipo){const file=new File([blob],nombre,{type:tipo});
@@ -735,7 +745,8 @@ $('bkFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f
   catch(err){toast('Ese archivo no es una copia válida',1)}};
 $('resetAll').onclick=()=>{if(!confirm('Se borrarán todos tus libros, citas, notas, fotos y el club. ¿Seguro?'))return;S={libros:{},club:{sesiones:[],propuestas:[]},cfg:{reto:{}}};save();limpiarImg();renderAll();toast('Todo borrado')};
 
-const APP_VER='3 · 7 dic 2026';
+const APP_VER='4 · 7 dic 2026';
+$('gkeySave').onclick=()=>{S.cfg.gkey=$('gkeyInp').value.trim();save();toast(S.cfg.gkey?'Clave guardada':'Clave borrada')};
 $('forzarAct').onclick=async()=>{
   try{const rs=await navigator.serviceWorker.getRegistrations();for(const r of rs)if(r.scope.includes('/Lectura'))await r.unregister();
     for(const k of await caches.keys())if(k.startsWith('lecturas-v'))await caches.delete(k)}catch(e){}

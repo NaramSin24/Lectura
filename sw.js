@@ -1,5 +1,5 @@
 // Guarda la app en el móvil para que abra sin cobertura. Cambia VERSION al publicar cambios.
-const VERSION='lecturas-v3';
+const VERSION='lecturas-v4';
 const FILES=['./','./index.html','./manifest.json','./icon-180.png','./icon-512.png','./lib/zxing.min.js'];
 const PORTADAS='lecturas-portadas';
 self.addEventListener('install',e=>{e.waitUntil(caches.open(VERSION).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()))});
