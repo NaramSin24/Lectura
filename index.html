@@ -209,6 +209,11 @@ nav button.on{color:var(--ac)}
       <p class="mut small" id="espacio"></p>
       <button class="dan" id="resetAll" style="margin-top:6px">Borrar todo</button>
     </div>
+    <div class="card">
+      <h2>Versión</h2>
+      <p class="mut small">Versión <b id="verTxt"></b>. Si te parece que no se ha actualizado, pulsa el botón (no borra tus libros).</p>
+      <button id="forzarAct">Buscar actualización</button>
+    </div>
   </section>
 </main>
 
@@ -460,23 +465,29 @@ async function buscarGoogle(q,soloEs){
 }
 async function buscarOL(q){
   const isbn=q.replace(/[^0-9Xx]/g,'');const par=/^(97[89])?\d{9}[\dXx]$/.test(isbn)?'isbn='+isbn:'q='+encodeURIComponent(q);
-  const r=await fetch('https://openlibrary.org/search.json?limit=20&lang=es&fields=title,author_name,first_publish_year,number_of_pages_median,isbn,cover_i,publisher,subject,language&'+par+(par.startsWith('q=')?encodeURIComponent(' language:spa'):''));if(!r.ok)throw 0;
+  // Pide también la edición en español de cada obra, para mostrar su título y editorial en castellano
+  const campos='title,author_name,first_publish_year,number_of_pages_median,isbn,cover_i,publisher,language,editions,editions.title,editions.language,editions.isbn,editions.cover_i,editions.publisher,editions.publish_date,editions.number_of_pages';
+  const r=await fetch('https://openlibrary.org/search.json?limit=20&lang=es&fields='+campos+'&'+par+(par.startsWith('q=')?encodeURIComponent(' language:spa'):''));if(!r.ok)throw 0;
   const j=await r.json();
-  return (j.docs||[]).map(d=>({titulo:d.title||'',autor:(d.author_name||[]).join(', '),editorial:(d.publisher||[])[0]||'',anio:d.first_publish_year||'',paginas:d.number_of_pages_median||'',
-    isbn:(d.isbn||[]).find(x=>x.length===13)||(d.isbn||[])[0]||'',genero:'',portada:d.cover_i?'https://covers.openlibrary.org/b/id/'+d.cover_i+'-M.jpg':''}));
+  return (j.docs||[]).map(d=>{const e=(d.editions&&d.editions.docs&&d.editions.docs[0])||{},es=(e.language||[]).includes('spa');
+    const isb=(es?e.isbn:d.isbn)||[];const cov=(es&&e.cover_i)||d.cover_i;
+    return{lang:es?'es':'',titulo:(es&&e.title)||d.title||'',autor:(d.author_name||[]).join(', '),editorial:((es&&e.publisher)||d.publisher||[])[0]||'',
+      anio:String((es&&e.publish_date&&e.publish_date[0])||d.first_publish_year||'').replace(/.*(\d{4}).*/,'$1'),paginas:(es&&e.number_of_pages)||d.number_of_pages_median||'',
+      isbn:isb.find(x=>x.length===13)||isb[0]||'',genero:'',portada:cov?'https://covers.openlibrary.org/b/id/'+cov+'-M.jpg':''}})
+    .filter(x=>x.lang==='es'||par.startsWith('isbn'));
 }
 let RES=[];
 async function buscar(q){
   q=q.trim();if(!q)return;$('bRes').innerHTML='<div class="empty">Buscando…</div>';
-  let res=[];try{res=await buscarGoogle(q,true)}catch(e){}       // 1) ediciones en español
+  let res=[],aviso='';try{res=await buscarGoogle(q,true)}catch(e){}       // 1) ediciones en español
   if(!res.length){try{res=await buscarOL(q)}catch(e){}}          // 2) Open Library, en español
-  if(!res.length){try{res=await buscarGoogle(q,false)}catch(e){}} // 3) cualquier idioma, como último recurso
+  if(!res.length){try{res=await buscarGoogle(q,false)}catch(e){};if(res.length)aviso='No he encontrado ediciones en español; te enseño las que hay en otros idiomas.'} // 3) último recurso
   // Quita duplicados (misma obra y editorial) y deja primero las que traen portada
   const vistos=new Set();res=res.filter(r=>{const k=norm(r.titulo+'|'+r.autor+'|'+r.editorial);if(vistos.has(k))return false;vistos.add(k);return true})
     .sort((a,b)=>(b.lang==='es')-(a.lang==='es')||(!!b.portada)-(!!a.portada));
   RES=res;
   if(!res.length){$('bRes').innerHTML=`<div class="empty">${navigator.onLine?'No he encontrado nada con esa búsqueda.':'Sin conexión: no se puede buscar ahora.'}<br><br><button class="pri" id="bManual2">Añadirlo a mano</button></div>`;return}
-  $('bRes').innerHTML=res.map((r,i)=>`<div class="res" data-i="${i}"><div class="cov" style="background-color:${colorDe(r.titulo)};${r.portada?`background-image:url('${esc(r.portada)}')`:''}">${r.portada?'':esc(r.titulo.slice(0,30))}</div>
+  $('bRes').innerHTML=(aviso?`<div class="mut small" style="margin-bottom:6px">${aviso}</div>`:'')+res.map((r,i)=>`<div class="res" data-i="${i}"><div class="cov" style="background-color:${colorDe(r.titulo)};${r.portada?`background-image:url('${esc(r.portada)}')`:''}">${r.portada?'':esc(r.titulo.slice(0,30))}</div>
     <div style="flex:1;min-width:0"><div style="font:700 15px/1.2 var(--serif)">${esc(r.titulo)}</div><div class="mut small">${esc(r.autor)}</div><div class="mut small">${esc([r.editorial,r.anio,r.paginas&&r.paginas+' págs.'].filter(Boolean).join(' · '))}</div></div></div>`).join('')
     +'<div class="empty"><button id="bManual2">¿No está? Añadirlo a mano</button></div>';
 }
@@ -706,7 +717,7 @@ $('propuestas').onclick=e=>{const it=e.target.closest('[data-p]');if(!it)return;
   if(e.target.classList.contains('pAdd')){const l=nuevoLibro({titulo:p.tit,autor:p.aut,club:true},'quiero');renderAll();toast('Añadido a Quiero leer');abrirLibro(l.id)}};
 
 /* ---------- Ajustes y copia de seguridad ---------- */
-function renderAju(){const y=hoyISO().slice(0,4);$('retoAno').textContent=y;$('retoInp').value=S.cfg.reto[y]||'';
+function renderAju(){$('verTxt').textContent=APP_VER;const y=hoyISO().slice(0,4);$('retoAno').textContent=y;$('retoInp').value=S.cfg.reto[y]||'';
   (async()=>{try{let t=libros().length+' libros · '+imgIds().size+' imágenes guardadas.';if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate();t+=' Espacio usado: '+(e.usage>1048576?(e.usage/1048576).toFixed(1)+' MB':Math.round((e.usage||0)/1024)+' KB')+'.'}$('espacio').textContent=t}catch(e){}})()}
 $('retoSave').onclick=()=>{const v=parseInt($('retoInp').value);const y=hoyISO().slice(0,4);if(isNaN(v)||v<0){toast('Pon un número',1);return}S.cfg.reto[y]=v;save();renderAll();toast('Reto de '+y+': '+v+' libros')};
 async function compartir(blob,nombre,tipo){const file=new File([blob],nombre,{type:tipo});
@@ -724,6 +735,12 @@ $('bkFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f
   catch(err){toast('Ese archivo no es una copia válida',1)}};
 $('resetAll').onclick=()=>{if(!confirm('Se borrarán todos tus libros, citas, notas, fotos y el club. ¿Seguro?'))return;S={libros:{},club:{sesiones:[],propuestas:[]},cfg:{reto:{}}};save();limpiarImg();renderAll();toast('Todo borrado')};
 
+const APP_VER='3 · 7 dic 2026';
+$('forzarAct').onclick=async()=>{
+  try{const rs=await navigator.serviceWorker.getRegistrations();for(const r of rs)if(r.scope.includes('/Lectura'))await r.unregister();
+    for(const k of await caches.keys())if(k.startsWith('lecturas-v'))await caches.delete(k)}catch(e){}
+  location.replace(location.pathname+'?v='+Date.now());
+};
 /* ---------- Navegación ---------- */
 function show(v){document.querySelectorAll('.view').forEach(x=>x.classList.toggle('on',x.id===v));document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
   $('fab').style.display=v==='vLib'?'block':'none';renderAll();scrollTo(0,0)}
