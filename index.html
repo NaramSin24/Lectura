@@ -449,17 +449,18 @@ const GEN={'fiction':'Novela','juvenile fiction':'Juvenil','young adult fiction'
   'computers':'Informática','mathematics':'Matemáticas','medical':'Medicina','nature':'Naturaleza','literary collections':'Antologías','performing arts':'Artes escénicas','foreign language study':'Idiomas'};
 const genero=g=>{g=String(g||'').trim();return GEN[g.toLowerCase()]||g};
 const https=u=>u?String(u).replace(/^http:/,'https:'):'';
-async function buscarGoogle(q){
-  const isbn=q.replace(/[^0-9Xx]/g,'');const qq=/^(97[89])?\d{9}[\dXx]$/.test(isbn)?'isbn:'+isbn:q;
-  const r=await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=20&printType=books&q='+encodeURIComponent(qq));if(!r.ok)throw 0;
+async function buscarGoogle(q,soloEs){
+  const isbn=q.replace(/[^0-9Xx]/g,''),esIsbn=/^(97[89])?\d{9}[\dXx]$/.test(isbn),qq=esIsbn?'isbn:'+isbn:q;
+  // Ediciones en español (salvo búsqueda por ISBN, que ya es una edición concreta)
+  const r=await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=30&printType=books&orderBy=relevance'+(soloEs&&!esIsbn?'&langRestrict=es':'')+'&q='+encodeURIComponent(qq));if(!r.ok)throw 0;
   const j=await r.json();
-  return (j.items||[]).map(it=>{const v=it.volumeInfo||{},ids=v.industryIdentifiers||[];const i13=ids.find(x=>x.type==='ISBN_13')||ids.find(x=>x.type==='ISBN_10')||{};
-    const img=v.imageLinks||{};return{titulo:(v.title||'')+(v.subtitle&&v.subtitle.length<40?': '+v.subtitle:''),autor:(v.authors||[]).join(', '),editorial:v.publisher||'',anio:(v.publishedDate||'').slice(0,4),
+  return (j.items||[]).filter(it=>esIsbn||!soloEs||(it.volumeInfo||{}).language==='es').map(it=>{const v=it.volumeInfo||{},ids=v.industryIdentifiers||[];const i13=ids.find(x=>x.type==='ISBN_13')||ids.find(x=>x.type==='ISBN_10')||{};
+    const img=v.imageLinks||{};return{lang:v.language||'',titulo:(v.title||'')+(v.subtitle&&v.subtitle.length<40?': '+v.subtitle:''),autor:(v.authors||[]).join(', '),editorial:v.publisher||'',anio:(v.publishedDate||'').slice(0,4),
       paginas:v.pageCount||'',isbn:i13.identifier||'',genero:genero((v.categories||[])[0]),portada:https(img.thumbnail||img.smallThumbnail||'').replace('&edge=curl','')}});
 }
 async function buscarOL(q){
   const isbn=q.replace(/[^0-9Xx]/g,'');const par=/^(97[89])?\d{9}[\dXx]$/.test(isbn)?'isbn='+isbn:'q='+encodeURIComponent(q);
-  const r=await fetch('https://openlibrary.org/search.json?limit=20&fields=title,author_name,first_publish_year,number_of_pages_median,isbn,cover_i,publisher,subject&'+par);if(!r.ok)throw 0;
+  const r=await fetch('https://openlibrary.org/search.json?limit=20&lang=es&fields=title,author_name,first_publish_year,number_of_pages_median,isbn,cover_i,publisher,subject,language&'+par+(par.startsWith('q=')?encodeURIComponent(' language:spa'):''));if(!r.ok)throw 0;
   const j=await r.json();
   return (j.docs||[]).map(d=>({titulo:d.title||'',autor:(d.author_name||[]).join(', '),editorial:(d.publisher||[])[0]||'',anio:d.first_publish_year||'',paginas:d.number_of_pages_median||'',
     isbn:(d.isbn||[]).find(x=>x.length===13)||(d.isbn||[])[0]||'',genero:'',portada:d.cover_i?'https://covers.openlibrary.org/b/id/'+d.cover_i+'-M.jpg':''}));
@@ -467,8 +468,12 @@ async function buscarOL(q){
 let RES=[];
 async function buscar(q){
   q=q.trim();if(!q)return;$('bRes').innerHTML='<div class="empty">Buscando…</div>';
-  let res=[];try{res=await buscarGoogle(q)}catch(e){}
-  if(!res.length){try{res=await buscarOL(q)}catch(e){}}
+  let res=[];try{res=await buscarGoogle(q,true)}catch(e){}       // 1) ediciones en español
+  if(!res.length){try{res=await buscarOL(q)}catch(e){}}          // 2) Open Library, en español
+  if(!res.length){try{res=await buscarGoogle(q,false)}catch(e){}} // 3) cualquier idioma, como último recurso
+  // Quita duplicados (misma obra y editorial) y deja primero las que traen portada
+  const vistos=new Set();res=res.filter(r=>{const k=norm(r.titulo+'|'+r.autor+'|'+r.editorial);if(vistos.has(k))return false;vistos.add(k);return true})
+    .sort((a,b)=>(b.lang==='es')-(a.lang==='es')||(!!b.portada)-(!!a.portada));
   RES=res;
   if(!res.length){$('bRes').innerHTML=`<div class="empty">${navigator.onLine?'No he encontrado nada con esa búsqueda.':'Sin conexión: no se puede buscar ahora.'}<br><br><button class="pri" id="bManual2">Añadirlo a mano</button></div>`;return}
   $('bRes').innerHTML=res.map((r,i)=>`<div class="res" data-i="${i}"><div class="cov" style="background-color:${colorDe(r.titulo)};${r.portada?`background-image:url('${esc(r.portada)}')`:''}">${r.portada?'':esc(r.titulo.slice(0,30))}</div>
