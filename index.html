@@ -558,10 +558,23 @@ $('bManual').onclick=manual;
    La app no puede leer otras webs directamente (el navegador lo impide), así que descarga la página
    a través de un intermediario público y saca los datos del libro: título, autor, ISBN, páginas, portada… */
 const PROXIES=[u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u),u=>'https://corsproxy.io/?url='+encodeURIComponent(u),u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)];
+async function bajar(url,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||12000);try{const r=await fetch(url,{signal:c.signal});return r.ok?await r.text():''}catch(e){return ''}finally{clearTimeout(t)}}
+// Devuelve {html} o {texto}. Prueba varios intermediarios; el último (Jina) devuelve la página ya convertida a texto.
 async function bajarPagina(u){
-  for(const px of PROXIES){try{const c=new AbortController(),t=setTimeout(()=>c.abort(),12000);const r=await fetch(px(u),{signal:c.signal});clearTimeout(t);
-    if(r.ok){const h=await r.text();if(h&&h.length>500)return h}}catch(e){}}
+  for(const px of PROXIES){const h=await bajar(px(u));if(h&&h.length>500&&/<html|<head|<body/i.test(h)&&!/cf-browser-verification|challenge-platform|Just a moment/i.test(h))return{html:h}}
+  const tx=await bajar('https://r.jina.ai/'+u,20000);if(tx&&tx.length>200)return{texto:tx};
   throw new Error('nodisp');
+}
+// Lo que se puede sacar del propio enlace: el ISBN y el título (muchas librerías los ponen en la dirección)
+function datosDeURL(u){const d={};try{const p=decodeURIComponent(new URL(u).pathname);
+  const m=p.match(/97[89][\d\-]{10,16}/);if(m)d.isbn=m[0].replace(/[^\d]/g,'').slice(0,13);
+  let slug=p.split('/').filter(Boolean).pop()||'';slug=slug.replace(/\.html?$/,'').replace(/[_-]?97[89][\d\-]{10,16}.*/,'').replace(/[-_]+/g,' ').trim();
+  if(slug&&!/^\d+$/.test(slug)&&slug.length>1)d.titulo=slug.charAt(0).toUpperCase()+slug.slice(1);
+}catch(e){}return d}
+// Completa con los catálogos usando el ISBN
+async function datosPorISBN(isbn){
+  for(const f of [()=>buscarGoogle(isbn,false),()=>buscarApple(isbn),()=>buscarOL(isbn)]){try{const r=await f();if(r&&r[0]&&r[0].titulo)return r[0]}catch(e){}}
+  return {};
 }
 function limpiarTitulo(t){return String(t||'').replace(/\s*[|·–-]\s*(todostuslibros|casa del libro|el corte ingl[eé]s|fnac|amazon|la central|agapea|iberlibro|google libros|libros?).*$/i,'').trim()}
 function datosDeTexto(txt){
@@ -607,8 +620,18 @@ $('impOk').onclick=async()=>{
   const v=$('impTxt').value.trim();if(!v){toast('Pega el enlace o el texto',1);return}
   const m=v.match(/https?:\/\/\S+/);let d={};
   $('impRes').textContent=m?'Leyendo la página…':'';$('impOk').disabled=true;
-  try{d=m?datosDeHTML(await bajarPagina(m[0]),m[0]):datosDeTexto(v);if(!m&&!d.titulo){const l1=v.split('\n').map(x=>x.trim()).find(x=>x.length>1&&x.length<120);if(l1)d.titulo=l1}}
-  catch(e){$('impRes').textContent='No he podido abrir esa página desde la app. Prueba a copiar y pegar el texto de la ficha (título, autor, ISBN, páginas…).';$('impOk').disabled=false;return}
+  let aviso='';
+  if(m){
+    try{const pg=await bajarPagina(m[0]);
+      if(pg.html)d=datosDeHTML(pg.html,m[0]);
+      else{d=datosDeTexto(pg.texto);const tl=pg.texto.match(/^Title:\s*(.+)$/m);if(tl&&!d.titulo)d.titulo=limpiarTitulo(tl[1]);const im=pg.texto.match(/!\[[^\]]*\]\((https?:[^)\s]+\.(?:jpe?g|png|webp))/i);if(im)d.portada=im[1]}}
+    catch(e){aviso='No he podido leer la página, pero he sacado los datos del enlace'}
+    const du=datosDeURL(m[0]);for(const k of Object.keys(du))if(!d[k])d[k]=du[k];
+  }else{d=datosDeTexto(v);if(!d.titulo){const l1=v.split('\n').map(x=>x.trim()).find(x=>x.length>1&&x.length<120);if(l1)d.titulo=l1}}
+  // Si tenemos ISBN pero faltan datos, se completan con los catálogos
+  if(d.isbn&&(!d.autor||!d.paginas||!d.portada)){$('impRes').textContent='Completando con el ISBN…';const c=await datosPorISBN(d.isbn);
+    for(const k of ['titulo','autor','editorial','paginas','anio','genero','portada'])if(!d[k]&&c[k])d[k]=c[k];
+    if(c.titulo&&aviso)d.titulo=c.titulo}
   $('impOk').disabled=false;
   if(!d.titulo&&!d.isbn&&!d.autor){$('impRes').textContent='No he encontrado datos del libro en esa página. Prueba a pegar el texto de la ficha.';return}
   let l=impDestino&&S.libros[impDestino];
@@ -616,7 +639,7 @@ $('impOk').onclick=async()=>{
   const campos=['titulo','autor','editorial','isbn','paginas','anio','genero','portada'],puestos=[];
   for(const k of campos)if(d[k]&&!(l[k]&&String(l[k]).trim())){l[k]=k==='paginas'?parseInt(d[k])||'':d[k];puestos.push(k)}
   save();$('impModal').classList.remove('on');renderAll();abrirLibro(l.id,'ficha');
-  toast(puestos.length?'Importado: '+puestos.map(k=>({titulo:'título',autor:'autor',editorial:'editorial',isbn:'ISBN',paginas:'páginas',anio:'año',genero:'género',portada:'portada'})[k]).join(', '):'No había datos nuevos que añadir');
+  toast((aviso?aviso+'. ':'')+(puestos.length?'Importado: '+puestos.map(k=>({titulo:'título',autor:'autor',editorial:'editorial',isbn:'ISBN',paginas:'páginas',anio:'año',genero:'género',portada:'portada'})[k]).join(', '):'No había datos nuevos que añadir'));
 };
 
 /* ---------- Escanear código de barras ---------- */
@@ -854,7 +877,7 @@ $('bkFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f
   catch(err){toast('Ese archivo no es una copia válida',1)}};
 $('resetAll').onclick=()=>{if(!confirm('Se borrarán todos tus libros, citas, notas, fotos y el club. ¿Seguro?'))return;S={libros:{},club:{sesiones:[],propuestas:[]},cfg:{reto:{}}};save();limpiarImg();renderAll();toast('Todo borrado')};
 
-const APP_VER='7 · 7 dic 2026';
+const APP_VER='8 · 7 dic 2026';
 $('gkeySave').onclick=()=>{S.cfg.gkey=$('gkeyInp').value.trim();save();toast(S.cfg.gkey?'Clave guardada':'Clave borrada')};
 $('forzarAct').onclick=async()=>{
   try{const rs=await navigator.serviceWorker.getRegistrations();for(const r of rs)if(r.scope.includes('/Lectura'))await r.unregister();
